@@ -1,0 +1,21 @@
+# Checks deliberately skipped for a low-cost demo. Revisit all of them for production.
+framework:
+  - terraform
+quiet: true
+compact: true
+skip-check:
+  - CKV_AWS_393      # Subject is a variable the scanner cannot read; validation requires an exact value
+  - CKV_AWS_26       # Alarms cannot publish to a topic encrypted with the AWS-managed SNS key
+  - CKV_AWS_394      # Only the first two zones are used, limited to zones enabled by default
+  - CKV_AWS_88       # Public IPs avoid a NAT gateway; inbound is limited to the load balancer
+  - CKV_AWS_260      # Port 80 is the public entry point (web servers accept it from the ALB only)
+  - CKV_AWS_378      # TLS ends at the load balancer; HTTP inside the VPC
+  - CKV_AWS_150      # Deletion protection would block terraform destroy
+  - CKV_AWS_91       # ALB access logs need a log bucket
+  - CKV2_AWS_11      # VPC flow logs add cost
+  - CKV2_AWS_28      # WAF adds cost
+  - CKV_AWS_153      # Tags come from the launch template's tag_specifications
+  - CKV_AWS_18       # State bucket: access logging not needed here
+  - CKV_AWS_144      # State bucket: versioning is enough, no cross-region copy
+  - CKV_AWS_145      # State bucket: SSE-S3 instead of a paid KMS key
+  - CKV2_AWS_62      # State bucket: no event consumers

@@ -1,9 +1,12 @@
-terraform.tfstate
-terraform.tfstate.backup
 .terraform/
-crash.log
-*.tfvars
-*.auto.tfvars
+apply-output.png
+*.tfstate
+*.tfstate.*
 *.tfplan
+*.tfvars
+crash.log
+crash.*.log
 override.tf
 override.tf.json
+*_override.tf
+*_override.tf.json

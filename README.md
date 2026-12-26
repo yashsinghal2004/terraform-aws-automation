@@ -1,172 +1,126 @@
-# Terraform AWS Automation Project
+# Terraform AWS Web Application
 
-A comprehensive Terraform infrastructure as code project that automates the deployment of a highly available web application on AWS with load balancing, auto-scaling capabilities, and multi-AZ deployment.
+A small, auto-scaling web application on AWS, defined entirely in Terraform.
 
-## 🏗️ Architecture Overview (With Best Practices)
-
-This project creates a complete AWS infrastructure including:
-
-- **VPC** with custom CIDR block (10.0.0.0/16)
-- **Multi-AZ Subnets** discovered dynamically (no AZ letters hardcoded)
-- **Internet Gateway** for public internet access
-- **Route Tables** configured for public subnets
-- **Security Groups** split for ALB and EC2; HTTP from internet to ALB, HTTP from ALB to EC2; SSH configurable
-- **S3 Bucket** for static content storage
-- **EC2 Instances** running Apache web servers
-- **Application Load Balancer** with health checks
-- **Target Groups** for traffic distribution
-
-## 📁 Project Structure
+## Architecture
 
 ```
-terraform-aws-automation/
-├── main.tf              # Main infrastructure configuration
-├── variables.tf         # Variable definitions
-├── provider.tf          # AWS provider configuration
-├── userdata.sh          # EC2 instance 1 user data script
-├── userdata1.sh         # EC2 instance 2 user data script
-├── .gitignore           # Git ignore file
-├── .terraform.lock.hcl  # Terraform dependency lock file
-└── README.md            # This file
+Internet -> Application Load Balancer -> Auto Scaling group (2-4 EC2, two Availability Zones)
 ```
 
-## 🚀 Features
+- VPC with two public subnets in different Availability Zones
+- Application Load Balancer, with optional HTTPS
+- Auto Scaling group with health-check replacement, CPU target tracking and rolling updates
+- Amazon Linux 2023 servers running Apache
+- CloudWatch alarms for unhealthy servers and server errors, with optional email
+- Optional private subnets behind a NAT gateway
+- Shell access through SSM Session Manager (no SSH port, no keys)
 
-- **High Availability**: Multi-AZ deployment across us-east-1a and us-east-1b
-- **Load Balancing**: Application Load Balancer with health checks
-- **Auto-scaling Ready**: Infrastructure designed for easy auto-scaling group integration
-- **Security**: Properly configured security groups with minimal required access
-- **Monitoring**: Health checks configured for the load balancer
-- **Custom Web Content**: Dynamic HTML pages showing instance information
+## Security
 
-## 🛠️ Prerequisites
+- Web servers accept traffic from the load balancer only
+- IMDSv2 required, root volumes encrypted
+- VPC default security group has no rules
+- Servers can only open outbound HTTPS connections
 
-- [Terraform](https://www.terraform.io/downloads.html) >= 1.5
-- [AWS CLI](https://aws.amazon.com/cli/) configured with appropriate credentials
-- AWS account with permissions to create VPC, EC2, ALB, and S3 resources
+## Trade-offs
 
-## 🔧 Configuration
+This is a low-cost demo, not a production setup:
 
-### AWS Provider
-- **Region**: configurable via variable (`var.region`)
-- **Provider Version**: ~> 5.11
-- **Default Tags**: applied via provider to all resources (Project, Environment, Owner)
+- By default, servers sit in public subnets to avoid the cost of a NAT gateway.
+- Private mode uses a single NAT gateway, so it depends on one Availability Zone.
+- Without a certificate, traffic is plain HTTP.
+- No WAF, access logs or flow logs.
 
-### Network Configuration
-- **VPC CIDR**: 10.0.0.0/16
-- **Subnet 1**: 10.0.0.0/24 (AZ index 0)
-- **Subnet 2**: 10.0.1.0/24 (AZ index 1)
+Skipped scanner checks and their reasons are listed in `.checkov.yaml`.
 
-### Instance Configuration
-- **AMI**: Amazon Linux 2023 (retrieved dynamically via SSM parameter)
-- **Instance Type**: configurable via variable (`var.instance_type`), default t2.micro
-- **Security Groups**: Allows HTTP (80) and SSH (22) access
+## Requirements
 
-## 📋 Usage
+- Terraform 1.11 or newer
+- AWS credentials that can manage VPC, EC2, Auto Scaling, load balancer and IAM resources
 
-### 1. Initialize Terraform
+## Deploy
+
 ```bash
 terraform init
+terraform plan -out=tfplan
+terraform apply tfplan
 ```
 
-### 2. Review the Plan
+Apply waits until the servers pass their health checks. Open the `url` output.
+
 ```bash
-terraform plan
+terraform destroy   # when finished: these resources cost money while running
 ```
 
-### 3. Apply the Infrastructure
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `region` | `us-east-1` | AWS region |
+| `project` | `tf-web` | Resource name prefix |
+| `environment` | `dev` | `dev`, `staging` or `prod` |
+| `owner` | `yash` | Owner tag |
+| `vpc_cidr` | `10.0.0.0/16` | VPC address range |
+| `instance_type` | `t3.micro` | x86_64 instance type |
+| `min_size` / `max_size` | `2` / `4` | Server count |
+| `certificate_arn` | none | ACM certificate; enables HTTPS |
+| `alarm_email` | none | Where alarm emails go |
+| `enable_private_subnets` | `false` | Private servers behind a NAT gateway (extra cost) |
+
+For HTTPS you need a domain: request an ACM certificate in the same region, set
+`certificate_arn`, and point the domain at the `load_balancer_dns_name` output.
+
+## Remote state (optional, recommended)
+
+State is stored locally by default. To move it to S3 with native locking:
+
 ```bash
-terraform apply
+terraform -chdir=bootstrap init
+terraform -chdir=bootstrap apply -var="state_bucket_name=YOUR-UNIQUE-NAME"
+cp backend.tf.example backend.tf     # then edit the bucket name and region
+terraform init -migrate-state
 ```
 
-### 4. Access Your Application
-After successful deployment, Terraform will output the load balancer DNS name. Use this URL to access your web application.
+## Deploy from GitHub Actions (optional)
 
-### 5. Destroy Infrastructure (when done)
+The `deploy` workflow signs in to AWS with OIDC, so no access keys are stored.
+
+1. Set up remote state (above) and commit `backend.tf`.
+2. In GitHub, create an environment named `production`, add yourself as a required
+   reviewer if your plan allows it, and restrict it to the `main` branch.
+3. Create the role. The subject must match your repository exactly. Repositories created
+   after July 15, 2026 include numeric IDs
+   (`repo:OWNER@OWNER_ID/REPO@REPO_ID:environment:production`); older ones use
+   `repo:OWNER/REPO:environment:production`.
+
+   ```bash
+   terraform -chdir=bootstrap apply \
+     -var="state_bucket_name=YOUR-UNIQUE-NAME" \
+     -var="github_oidc_subject=YOUR-SUBJECT"
+   ```
+
+   If your account already has GitHub's OIDC provider, add `-var="create_oidc_provider=false"`.
+   Keep passing these variables on later bootstrap runs, or Terraform will remove the role.
+4. Add repository variables `AWS_ROLE_ARN`, `AWS_REGION` and `TF_STATE_BUCKET`.
+5. Run the `deploy` workflow and choose `plan` or `apply`.
+
+## Checks
+
 ```bash
-terraform destroy
-```
-
-## 🌐 Access Points
-
-- **Load Balancer**: Public DNS name provided in Terraform output
-- **Direct Instance Access**: SSH access available on port 22
-- **Web Application**: HTTP access on port 80
-
-## 📊 Outputs
-
-The project provides the following output:
-- `loadbalancerdns`: The DNS name of the Application Load Balancer
-
-![Terraform apply output](./apply-output.png)
-
-## 🔒 Security Considerations
-
-- Security groups are configured with minimal required access
-- HTTP traffic is open for web access
-- SSH access is available for administration
-- All outbound traffic is allowed for updates and package installation
-
-## 🚨 Important Notes
-
-- **Cost**: Running t2.micro instances and ALB will incur AWS charges
-- **Region**: Configurable via `var.region`
-- **AMI**: Retrieved dynamically via SSM (no hardcoded AMI IDs)
-- **S3 Bucket**: Creates a bucket named "yash-singhal-terraform" - customize as needed
-
-## Customization
-
-### Change VPC CIDR
-Modify the `variables.tf` file:
-```hcl
-variable "cidr" {
-  default = "192.168.0.0/16"  # Your preferred CIDR
-}
-```
-
-### Change Region
-Set in `variables.tf` or via CLI/environment:
-```bash
-# via CLI
-terraform apply -var="region=us-west-2"
-
-# or in a tfvars file
-region = "us-west-2"
-```
-
-### Modify Instance Type
-Set via variable:
-```bash
-terraform apply -var="instance_type=t3.small"
-```
-
-## 🆘 Troubleshooting
-
-### ⚠️ Challenges I Faced
-1. **Route Table Not Enabling Internet Access**: Fixed by adding a default route (`0.0.0.0/0`) to the Internet Gateway and associating it with both subnets.  
-2. **Userdata Scripts Not Installing Apache**: Fixed by adding `apt update` and `apt install -y apache2` at the start of the script.  
-3. **Load Balancer Not Routing Traffic**: Fixed by attaching EC2 instances to the Target Group using `aws_lb_target_group_attachment` and verifying health checks.  
-4. **Terraform ALB Creation Order Issue**: Fixed by directly using subnet IDs inside the Load Balancer configuration so Terraform could manage dependencies correctly.  
-
-
-### Debug Commands
-```bash
-# Check Terraform state
-terraform show
-
-# Validate configuration
+terraform fmt -check -recursive
 terraform validate
-
-# Check provider status
-terraform providers
+terraform test                                     # mocked, no AWS account needed
+tflint --init && tflint --recursive --config "$PWD/.tflint.hcl"
+pip install checkov==3.4.17 && checkov --directory . --config-file .checkov.yaml
 ```
 
-## 📚 Additional Resources
+GitHub Actions runs these on every pull request and on pushes to `main`.
 
-- [Terraform AWS Provider Documentation](https://registry.terraform.io/providers/hashicorp/aws/latest/docs)
-- [AWS VPC Documentation](https://docs.aws.amazon.com/vpc/)
-- [AWS Application Load Balancer](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/)
+## Credits
 
-## 📄 License
+Started from Abhishek Veeramalla's Terraform AWS tutorial, then extended.
 
-MIT License © 2025 [Yash Singhal]
+## License
+
+MIT, see [LICENSE](LICENSE).
